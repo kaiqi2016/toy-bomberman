@@ -66,9 +66,9 @@ function initThree() {
   container.appendChild(renderer.domElement);
 
   // soft lighting
-  const amb = new THREE.AmbientLight(0xffffff, 0.85);
+  const amb = new THREE.AmbientLight(0xffffff, 0.4);
   scene.add(amb);
-  const dir = new THREE.DirectionalLight(0xffffff, 0.85);
+  const dir = new THREE.DirectionalLight(0xffffff, 0.65);
   dir.position.set(8, 16, 6);
   dir.castShadow = true;
   dir.shadow.mapSize.set(1024, 1024);
@@ -96,7 +96,7 @@ function initThree() {
 
 function makeSoftWall(x, z) {
   const geo = new THREE.BoxGeometry(0.88, 0.88, 0.88);
-  const mat = new THREE.MeshLambertMaterial({ color: COLORS[(x + z) % COLORS.length] });
+  const mat = new THREE.MeshStandardMaterial({ color: COLORS[(x + z) % COLORS.length], roughness: 0.6, metalness: 0.0 });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(x, 0.44, z);
   mesh.castShadow = mesh.receiveShadow = true;
