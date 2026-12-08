@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>泡泡堂 · 玩具大战</title>
+<style>
+body {
+  margin: 0;
+  background: #f5e6d3;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100vh;
+  color: #5a3e2b;
+}
+h1 { margin: 12px 0 4px; font-size: 28px; }
+.hud { display: flex; gap: 40px; margin: 8px 0; font-weight: bold; font-size: 18px; }
+canvas { border: 8px solid #e8b4a0; border-radius: 16px; box-shadow: 0 8px 24px rgba(0,0,0,0.15); background: #fff8f0; }
+.controls { margin: 12px; text-align: center; font-size: 14px; opacity: 0.85; }
+.overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+  display: flex; align-items: center; justify-content: center; z-index: 10;
+}
+.panel {
+  background: #fffaf5; border-radius: 24px; padding: 32px 48px; text-align: center;
+  box-shadow: 0 12px 40px rgba(0,0,0,0.2); min-width: 320px;
+}
+.panel h2 { margin: 0 0 16px; color: #e85d4c; }
+button {
+  background: #e85d4c; color: white; border: none; border-radius: 999px;
+  padding: 12px 36px; font-size: 18px; cursor: pointer; margin-top: 12px;
+}
+button:hover { background: #d14a3a; }
+</style>
+</head>
+<body>
+<h1>🧸 泡泡堂 · 玩具大战</h1>
+<div class="hud">
+  <div>跳跳 <span id="p1score">0</span> · 炸弹 <span id="p1bombs">1</span></div>
+  <div>布丁 <span id="p2score">0</span> · 炸弹 <span id="p2bombs">1</span></div>
+  <div>时间 <span id="timer">2:00</span></div>
+</div>
+<canvas id="game" width="780" height="780"></canvas>
+<div class="controls">
+  1P 跳跳: WASD 移动 · 空格放炸弹<br>
+  2P 布丁: 方向键移动 · Enter 放炸弹<br>
+  也可连接 PS5 手柄（左摇杆移动，×/方块放炸弹）
+</div>
+
+<div class="overlay" id="startScreen">
+  <div class="panel">
+    <h2>准备开始！</h2>
+    <p>跳跳 vs 布丁<br>炸飞对手，收集道具！</p>
+    <button onclick="startGame()">开始游戏</button>
+  </div>
+</div>
+<div class="overlay" id="endScreen" style="display:none">
+  <div class="panel">
+    <h2 id="endTitle">游戏结束</h2>
+    <p id="endText"></p>
+    <button onclick="startGame()">再来一局</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const TILE = 60;
+const COLS = 13;
+const ROWS = 13;
+
+let map = [];
+let players = [];
+let bombs = [];
+let explosions = [];
+let powerups = [];
+let timer = 120;
+let running = false;
+let lastTime = 0;
+
+const COLORS = ['#ffb3ba','#bae1ff','#baffc9','#ffffba','#ffdfba','#e0bbff'];
+
+function initMap() {
+  map = Array.from({length: ROWS}, () => Array(COLS).fill(0));
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      if (x === 0 || y === 0 || x === COLS-1 || y === ROWS-1 || (x%2===0 && y%2===0)) {
+        map[y][x] = 2;
+      } else if (Math.random() < 0.55 && !( (x<=2 && y<=2) || (x>=COLS-3 && y>=ROWS-3) || (x<=2 && y>=ROWS-3) || (x>=COLS-3 && y<=2) )) {
+        map[y][x] = 1;
+      }
+    }
+  }
+}
+
+function startGame() {
+  document.getElementById('startScreen').style.display = 'none';
+  document.getElementById('endScreen').style.display = 'none';
+  initMap();
+  players = [
+    { id: 0, x: 1.5, y: 1.5, dir: 'down', bombs: 1, range: 2, speed: 4.5, score: 0, alive: true, name: '跳跳', color: '#fff', accent: '#e85d4c' },
+    { id: 1, x: COLS-1.5, y: ROWS-1.5, dir: 'up', bombs: 1, range: 2, speed: 4.5, score: 0, alive: true, name: '布丁', color: '#d4a574', accent: '#4caf50' }
+  ];
+  bombs = [];
+  explosions = [];
+  powerups = [];
+  timer = 120;
+  running = true;
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
+}
+
+function loop(now) {
+  if (!running) return;
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function update(dt) {
+  timer -= dt;
+  if (timer <= 0) { endGame(); return; }
+  document.getElementById('timer').textContent = formatTime(timer);
+
+  const gps = navigator.getGamepads ? navigator.getGamepads() : [];
+  const gp = gps[0];
+
+  players.forEach((p, i) => {
+    if (!p.alive) return;
+    let dx = 0, dy = 0;
+    if (i === 0) {
+      if (keys['w'] || keys['W']) dy -= 1;
+      if (keys['s'] || keys['S']) dy += 1;
+      if (keys['a'] || keys['A']) dx -= 1;
+      if (keys['d'] || keys['D']) dx += 1;
+      if (keys[' '] && !p.bombCD) placeBomb(p);
+    } else {
+      if (keys['ArrowUp']) dy -= 1;
+      if (keys['ArrowDown']) dy += 1;
+      if (keys['ArrowLeft']) dx -= 1;
+      if (keys['ArrowRight']) dx += 1;
+      if ((keys['Enter'] || keys['Shift']) && !p.bombCD) placeBomb(p);
+    }
+    if (gp) {
+      const ax = gp.axes[0], ay = gp.axes[1];
+      if (Math.abs(ax) > 0.3) dx += ax > 0 ? 1 : -1;
+      if (Math.abs(ay) > 0.3) dy += ay > 0 ? 1 : -1;
+      if (gp.buttons[0].pressed && !p.bombCD) placeBomb(p);
+    }
+    if (dx || dy) {
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = p.x + (dx/len) * p.speed * dt;
+      const ny = p.y + (dy/len) * p.speed * dt;
+      if (canMove(nx, p.y, p)) p.x = nx;
+      if (canMove(p.x, ny, p)) p.y = ny;
+    }
+    powerups.forEach((pu, idx) => {
+      if (Math.hypot(pu.x - p.x, pu.y - p.y) < 0.6) {
+        if (pu.type === 'bomb') p.bombs++;
+        if (pu.type === 'range') p.range++;
+        if (pu.type === 'speed') p.speed += 0.6;
+        powerups.splice(idx, 1);
+      }
+    });
+    explosions.forEach(ex => {
+      if (Math.abs(ex.x - p.x) < 0.6 && Math.abs(ex.y - p.y) < 0.6) {
+        p.alive = false;
+        const other = players[1-i];
+        if (other.alive) other.score += 100;
+      }
+    });
+  });
+
+  bombs.forEach((b, i) => {
+    b.time -= dt;
+    if (b.time <= 0) {
+      explode(b);
+      bombs.splice(i, 1);
+    }
+  });
+
+  explosions.forEach(ex => ex.life -= dt);
+  explosions = explosions.filter(ex => ex.life > 0);
+
+  document.getElementById('p1score').textContent = players[0].score;
+  document.getElementById('p2score').textContent = players[1].score;
+  document.getElementById('p1bombs').textContent = players[0].bombs;
+  document.getElementById('p2bombs').textContent = players[1].bombs;
+
+  const alive = players.filter(p => p.alive);
+  if (alive.length <= 1) endGame();
+}
+
+function canMove(x, y, p) {
+  const tx = Math.floor(x), ty = Math.floor(y);
+  if (tx < 0 || ty < 0 || tx >= COLS || ty >= ROWS) return false;
+  if (map[ty][tx] === 2 || map[ty][tx] === 1) return false;
+  for (const b of bombs) {
+    if (Math.abs(b.x - x) < 0.7 && Math.abs(b.y - y) < 0.7 && !(Math.abs(b.x - p.x) < 0.7 && Math.abs(b.y - p.y) < 0.7)) return false;
+  }
+  return true;
+}
+
+function placeBomb(p) {
+  const bx = Math.round(p.x - 0.5), by = Math.round(p.y - 0.5);
+  if (bombs.some(b => b.x === bx + 0.5 && b.y === by + 0.5)) return;
+  if (bombs.filter(b => b.owner === p.id).length >= p.bombs) return;
+  bombs.push({ x: bx + 0.5, y: by + 0.5, time: 2.2, range: p.range, owner: p.id });
+  p.bombCD = true;
+  setTimeout(() => p.bombCD = false, 300);
+}
+
+function explode(b) {
+  const dirs = [[0,0],[1,0],[-1,0],[0,1],[0,-1]];
+  dirs.forEach(([dx, dy]) => {
+    for (let r = 0; r <= b.range; r++) {
+      const ex = Math.floor(b.x) + dx * r;
+      const ey = Math.floor(b.y) + dy * r;
+      if (ex < 0 || ey < 0 || ex >= COLS || ey >= ROWS) break;
+      explosions.push({ x: ex + 0.5, y: ey + 0.5, life: 0.45 });
+      if (map[ey][ex] === 2) break;
+      if (map[ey][ex] === 1) {
+        map[ey][ex] = 0;
+        if (Math.random() < 0.35) {
+          const types = ['bomb','range','speed'];
+          powerups.push({ x: ex + 0.5, y: ey + 0.5, type: types[Math.floor(Math.random()*3)] });
+        }
+        break;
+      }
+    }
+  });
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const px = x * TILE, py = y * TILE;
+      if (map[y][x] === 2) {
+        ctx.fillStyle = '#d4c4b0';
+        roundRect(ctx, px+2, py+2, TILE-4, TILE-4, 12);
+        ctx.fill();
+      } else if (map[y][x] === 1) {
+        ctx.fillStyle = COLORS[(x+y) % COLORS.length];
+        roundRect(ctx, px+4, py+4, TILE-8, TILE-8, 10);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.font = 'bold 22px sans-serif';
+        ctx.textAlign = 'center';
+        const syms = ['♥','★','◆','▲','■'];
+        ctx.fillText(syms[(x*3+y*7)%syms.length], px + TILE/2, py + TILE/2 + 8);
+      } else {
+        ctx.fillStyle = '#fff8f0';
+        ctx.fillRect(px, py, TILE, TILE);
+      }
+    }
+  }
+  powerups.forEach(pu => {
+    ctx.font = '28px serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(pu.type === 'bomb' ? '💣' : pu.type === 'range' ? '🔥' : '⚡', pu.x * TILE, pu.y * TILE + 10);
+  });
+  bombs.forEach(b => {
+    ctx.fillStyle = '#333';
+    ctx.beginPath();
+    ctx.arc(b.x * TILE, b.y * TILE, 16, 0, Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle = '#e85d4c';
+    ctx.beginPath();
+    ctx.arc(b.x * TILE, b.y * TILE - 8, 6, 0, Math.PI*2);
+    ctx.fill();
+  });
+  explosions.forEach(ex => {
+    ctx.fillStyle = `rgba(255, 100, 50, ${ex.life * 2})`;
+    ctx.beginPath();
+    ctx.arc(ex.x * TILE, ex.y * TILE, 22 * (1 - ex.life), 0, Math.PI*2);
+    ctx.fill();
+  });
+  players.forEach(p => {
+    if (!p.alive) return;
+    const cx = p.x * TILE, cy = p.y * TILE - 6;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 18, 0, Math.PI*2);
+    ctx.fill();
+    if (p.id === 0) {
+      ctx.fillStyle = '#ffb3c6';
+      ctx.beginPath();
+      ctx.ellipse(cx-8, cy-22, 5, 12, 0, 0, Math.PI*2);
+      ctx.ellipse(cx+8, cy-22, 5, 12, 0, 0, Math.PI*2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(cx-12, cy-14, 7, 0, Math.PI*2);
+      ctx.arc(cx+12, cy-14, 7, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.fillStyle = p.accent;
+    ctx.fillRect(cx-12, cy+4, 24, 8);
+    ctx.fillStyle = '#333';
+    ctx.beginPath();
+    ctx.arc(cx-6, cy-2, 2.5, 0, Math.PI*2);
+    ctx.arc(cx+6, cy-2, 2.5, 0, Math.PI*2);
+    ctx.fill();
+  });
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.arcTo(x+w, y, x+w, y+h, r);
+  ctx.arcTo(x+w, y+h, x, y+h, r);
+  ctx.arcTo(x, y+h, x, y, r);
+  ctx.arcTo(x, y, x+w, y, r);
+  ctx.closePath();
+}
+
+function formatTime(s) {
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${sec.toString().padStart(2,'0')}`;
+}
+
+function endGame() {
+  running = false;
+  const p1 = players[0], p2 = players[1];
+  let title = '平局';
+  let text = `跳跳 ${p1.score} · 布丁 ${p2.score}`;
+  if (p1.score > p2.score || (p1.alive && !p2.alive)) { title = '跳跳获胜！'; }
+  else if (p2.score > p1.score || (p2.alive && !p1.alive)) { title = '布丁获胜！'; }
+  document.getElementById('endTitle').textContent = title;
+  document.getElementById('endText').textContent = text;
+  document.getElementById('endScreen').style.display = 'flex';
+}
+
+const keys = {};
+window.addEventListener('keydown', e => { keys[e.key] = true; if ([' ','Enter'].includes(e.key)) e.preventDefault(); });
+window.addEventListener('keyup', e => keys[e.key] = false);
+</script>
+</body>
+</html>
